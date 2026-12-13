@@ -1,20 +1,37 @@
 # PageSense – AI-Powered RAG Web Chat
 
-PageSense is an AI-powered Chrome extension that allows users to chat with any webpage in real time. Users can open a webpage, ask questions about its content, and receive context-aware answers using Retrieval-Augmented Generation (RAG).
+![Python](https://img.shields.io/badge/Python-3.11+-blue?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-Backend-009688?logo=fastapi&logoColor=white)
+![Chrome Extension](https://img.shields.io/badge/Chrome-Manifest%20V3-4285F4?logo=googlechrome&logoColor=white)
+![Groq](https://img.shields.io/badge/LLM-Groq%20API-orange)
+![Render](https://img.shields.io/badge/Deployed%20on-Render-46E3B7?logo=render&logoColor=black)
 
-The application extracts webpage content, divides it into smaller chunks, generates embeddings, stores them in a FAISS vector store, retrieves the most relevant information, and uses an LLM to generate the final response. When the webpage does not contain enough information, the system can use web search as a fallback.
+**PageSense** is an AI-powered Chrome extension (Manifest V3) backed by FastAPI that lets you chat with any webpage in real time. It extracts live page content, retrieves the most relevant passages using a lightweight in-memory BM25-style RAG pipeline, maintains per-tab conversational memory, and automatically falls back to DuckDuckGo web search when the page lacks the answer.
 
-## ✨ Features
+---
 
-* 💬 Chat with any webpage
-* 🔎 Context-aware question answering using RAG
-* 🧠 Semantic search using HuggingFace embeddings
-* ⚡ FAISS-based vector similarity search
-* 🤖 LLM-powered response generation using Groq
-* 🌐 Web-search fallback using DuckDuckGo
-* 🔄 Multi-turn conversational memory
-* 🧩 Chrome Extension using Manifest V3
-* 🚀 FastAPI backend for communication between the extension and AI pipeline
+## 🌐 Live Deployment
+
+| Resource | URL |
+| :--- | :--- |
+| **Live Backend API** | [https://pagesense-api.onrender.com](https://pagesense-api.onrender.com) |
+| **Interactive API Docs (Swagger UI)** | [https://pagesense-api.onrender.com/docs](https://pagesense-api.onrender.com/docs) |
+| **Health Check** | [https://pagesense-api.onrender.com/health](https://pagesense-api.onrender.com/health) |
+
+> **Note:** Hosted on Render's free tier. After 15 minutes of inactivity, the first request may take 30–50 seconds while the server wakes up. Subsequent requests respond in a few seconds.
+
+---
+
+## ✨ Key Features
+
+- **Real-Time Webpage Q&A:** Ask questions about any open webpage directly from the Chrome toolbar.
+- **Lightweight BM25 RAG Retrieval:** Chunks page text and ranks relevant passages in milliseconds with minimal RAM overhead (engineered to run reliably within Render's 512 MB free tier).
+- **Groq LLM Inference:** Powered by `openai/gpt-oss-120b` via the Groq API for fast, grounded responses.
+- **Automatic Web Search Fallback:** Uses DuckDuckGo Search when webpage context is insufficient to answer the query.
+- **Per-Tab Conversational Memory:** Tracks the last 5 user/AI turns per Chrome tab using an in-memory `deque`, keeping conversations isolated across tabs.
+- **Typewriter Streaming UI:** Clean Manifest V3 popup with smooth word-by-word rendering and `Enter`-to-submit support.
+
+---
 
 ## 🏗️ System Architecture
 
@@ -22,279 +39,170 @@ The application extracts webpage content, divides it into smaller chunks, genera
 sequenceDiagram
     autonumber
     actor User
-    participant Ext as Chrome Extension
-    participant API as FastAPI Backend
-    participant FAISS as FAISS Vector Store
+    participant Ext as Chrome Extension (MV3)
+    participant API as FastAPI Backend (Render)
+    participant Ret as BM25 Retriever
     participant LLM as Groq LLM
     participant Search as DuckDuckGo Search
 
-    User->>Ext: Enter question and click Ask
-    Ext->>Ext: Extract webpage text
-    Ext->>API: POST /chat
-    API->>API: Split webpage text into chunks
-    API->>FAISS: Generate embeddings and index chunks
-    API->>FAISS: Similarity search
-    FAISS-->>API: Return relevant chunks
-    API->>LLM: Send context + question
+    User->>Ext: Enter question & click Ask
+    Ext->>Ext: Extract visible text (document.body.innerText)
+    Ext->>API: POST /chat {text, query, session_id}
+    API->>API: Split webpage text into overlapping chunks
+    API->>Ret: Score & rank chunks against query
+    Ret-->>API: Return top relevant chunks
+    API->>LLM: Send system prompt + tab history + context + query
 
-    alt Webpage contains sufficient information
-        LLM-->>API: Generate answer
-    else Information is insufficient
-        LLM-->>API: Request web search
-        API->>Search: Execute search
-        Search-->>API: Return search results
-        API->>LLM: Send search results + question
-        LLM-->>API: Generate final answer
+    alt Webpage context is sufficient
+        LLM-->>API: Generate grounded answer
+    else Webpage context is insufficient
+        LLM-->>API: Trigger web_search tool call
+        API->>Search: Query DuckDuckGo
+        Search-->>API: Return web search results
+        API->>LLM: Synthesize final answer with search results
+        LLM-->>API: Return final answer
     end
 
-    API-->>Ext: Return answer
-    Ext-->>User: Display answer
+    API-->>Ext: JSON { "answer": "..." }
+    Ext-->>User: Stream answer word-by-word
 ```
 
-## 🔄 How It Works
+---
 
-1. The user opens a webpage in Chrome.
-2. The PageSense extension extracts the visible webpage text.
-3. The extracted content is sent to the FastAPI backend.
-4. The backend splits the webpage content into smaller chunks.
-5. Each chunk is converted into an embedding using `BAAI/bge-small-en`.
-6. The embeddings are stored in a FAISS vector store.
-7. The user's question is converted into a semantic search query.
-8. FAISS retrieves the most relevant webpage chunks.
-9. The retrieved context is sent to the Groq-powered LLM.
-10. The LLM generates an answer using the retrieved context.
-11. If the webpage does not contain sufficient information, the application can invoke DuckDuckGo web search.
-12. The final answer is returned to the Chrome extension and displayed to the user.
+## 🔄 End-to-End Workflow
 
-## 🧠 RAG Pipeline
+1. **Extract:** The Chrome extension reads visible text from the active tab (`document.body.innerText`) and captures the tab's unique `tabId` as `session_id`.
+2. **Chunk:** The FastAPI backend splits the text into 1,000-character chunks (100-character overlap) using LangChain's `RecursiveCharacterTextSplitter`.
+3. **Retrieve:** An in-memory BM25-style scorer ranks chunks against the user's query and selects the top 4 passages (falling back to the opening chunks for broad overview questions like *"What is this page about?"*).
+4. **Reason & Fallback:** The retrieved context and last 5 turns of tab history are sent to Groq (`openai/gpt-oss-120b`). If the page doesn't contain the answer, the model invokes the `web_search` tool (DuckDuckGo).
+5. **Respond:** FastAPI returns `{"answer": "..."}` and updates the tab's session history; the extension streams the text smoothly in the popup.
 
-PageSense follows the basic Retrieval-Augmented Generation pipeline:
+---
 
-```text
-Webpage
-   ↓
-Text Extraction
-   ↓
-Text Chunking
-   ↓
-Embedding Generation
-   ↓
-FAISS Vector Store
-   ↓
-Similarity Search
-   ↓
-Relevant Context
-   ↓
-Groq LLM
-   ↓
-Final Answer
+## 🔌 API Reference
+
+### `GET /health`
+Returns service status.
+```json
+{ "status": "ok" }
 ```
 
-## 💬 Conversational Memory
+### `POST /chat`
+Accepts webpage text, a user query, and a session identifier.
 
-PageSense supports multi-turn conversations.
-
-The backend maintains session-based conversation history using a Python `deque`. The conversation history is limited to the most recent five message pairs to keep the context manageable.
-
-Each Chrome tab uses its own session identifier, allowing conversations to remain separated between tabs.
-
-## 🌐 Web Search Fallback
-
-When the webpage does not contain sufficient information to answer a question, PageSense can use a DuckDuckGo search tool.
-
-The workflow is:
-
-```text
-User Question
-      ↓
-Search webpage context
-      ↓
-Is context sufficient?
-    ↙       ↘
-  Yes        No
-   ↓          ↓
-Answer    DuckDuckGo Search
-              ↓
-        Search Results
-              ↓
-           LLM
-              ↓
-        Final Answer
+**Example Request:**
+```bash
+curl -X POST [https://pagesense-api.onrender.com/chat](https://pagesense-api.onrender.com/chat) \
+  -H "Content-Type: application/json" \
+  -d '{
+    "text": "PageSense is a Chrome extension that lets users chat with any webpage using FastAPI and Groq.",
+    "query": "What is this page about?",
+    "session_id": "tab-1"
+  }'
 ```
+
+**Example Response:**
+```json
+{
+  "answer": "The page describes PageSense—a Chrome extension that enables users to chat with any webpage, powered by FastAPI and Groq."
+}
+```
+
+---
 
 ## 🛠️ Technology Stack
 
-### Frontend
+| Layer | Technologies |
+| :--- | :--- |
+| **Frontend (Extension)** | HTML, CSS, JavaScript, Chrome Extension Manifest V3 |
+| **Backend** | Python, FastAPI, Pydantic, Uvicorn |
+| **AI & RAG** | LangChain, Custom BM25-Style Retriever, Groq API (`openai/gpt-oss-120b`) |
+| **External Search** | DuckDuckGo Search (`langchain-community`) |
+| **Deployment** | Render (Cloud Web Service) |
 
-* HTML
-* CSS
-* JavaScript
-* Chrome Extension Manifest V3
-
-### Backend
-
-* Python
-* FastAPI
-* Pydantic
-
-### AI / RAG
-
-* LangChain
-* HuggingFace Embeddings
-* `BAAI/bge-small-en`
-* FAISS
-* Groq API
-* `openai/gpt-oss-120b`
-
-### Search
-
-* DuckDuckGo Search
+---
 
 ## 📁 Project Structure
 
 ```text
 PageSense/
-│
 ├── backend/
-│   ├── main.py
-│   ├── rag_prototype.py
-│   └── requirements.txt
-│
+│   ├── main.py              # FastAPI app, BM25 retriever, Groq + DuckDuckGo agent
+│   ├── rag_prototype.py     # Early RAG experimentation script
+│   └── requirements.txt     # Backend Python dependencies
 ├── extension/
-│   ├── content.js
-│   ├── icon.jpg
-│   ├── manifest.json
-│   ├── popup.html
-│   └── popup.js
-│
+│   ├── manifest.json        # Chrome Manifest V3 configuration
+│   ├── popup.html           # Extension popup UI
+│   ├── popup.js             # Page extraction, API calls, typewriter streaming
+│   ├── content.js           # Content script
+│   └── icon.jpg             # Extension icon
 ├── .gitignore
-├── README.md
-└── requirement.txt
+└── README.md
 ```
 
-## ⚙️ Installation
+---
 
-### 1. Clone the repository
+## 🚀 Quick Start (Using the Live Render Backend)
 
-```bash
-git clone https://github.com/Shubhoo22/PageSense.git
-cd PageSense
-```
+The extension is pre-configured to use the live backend (`https://pagesense-api.onrender.com/chat`), so no local server setup is needed:
 
-### 2. Create a virtual environment
+1. Clone or download this repository:
+   ```bash
+   git clone [https://github.com/Shubhoo22/PageSense.git](https://github.com/Shubhoo22/PageSense.git)
+   ```
+2. Open Chrome and navigate to `chrome://extensions/`.
+3. Enable **Developer mode** (top-right toggle).
+4. Click **Load unpacked** and select the `PageSense/extension/` folder.
+5. Pin **RAG Web Chat / PageSense** to your toolbar, open any webpage, type a question, and click **Ask**.
 
-```bash
-python3 -m venv .venv
-```
+---
 
-### 3. Activate the virtual environment
+## ⚙️ Local Development Setup (Optional)
 
-macOS/Linux:
+1. **Clone & create a virtual environment:**
+   ```bash
+   git clone [https://github.com/Shubhoo22/PageSense.git](https://github.com/Shubhoo22/PageSense.git)
+   cd PageSense
+   python3 -m venv .venv
+   source .venv/bin/activate
+   ```
 
-```bash
-source .venv/bin/activate
-```
+2. **Install dependencies:**
+   ```bash
+   pip install -r backend/requirements.txt
+   ```
 
-### 4. Install dependencies
+3. **Set your Groq API key:**
+   Create a `.env` file in the project root (excluded from Git via `.gitignore`):
+   ```text
+   GROQ_API_KEY=your_groq_api_key_here
+   ```
 
-```bash
-pip install -r requirement.txt
-pip install -r backend/requirements.txt
-```
+4. **Run the FastAPI server:**
+   ```bash
+   cd backend
+   uvicorn main:app --host 127.0.0.1 --port 8000 --reload
+   ```
+   *(To point the extension to your local server, change the `fetch` URL in `extension/popup.js` to `http://127.0.0.1:8000/chat` and reload the extension in `chrome://extensions/`.)*
 
-### 5. Configure the Groq API key
+---
 
-Create a `.env` file in the project root:
+## 🗺️ Future Improvements
 
-```text
-GROQ_API_KEY=your_groq_api_key
-```
+- True server-side token streaming (SSE)
+- One-click page summarization and selected-text Q&A
+- Inline source/passage citations
+- Persistent conversation history across browser restarts
+- Optional hybrid dense + sparse retrieval via hosted embedding APIs
 
-Do not upload the `.env` file to GitHub.
-
-The project already includes `.env` in `.gitignore`.
-
-## ▶️ Running the Backend
-
-Move into the backend directory:
-
-```bash
-cd backend
-```
-
-Start the FastAPI server:
-
-```bash
-uvicorn main:app --host 127.0.0.1 --port 8000 --reload
-```
-
-The backend will run at:
-
-```text
-http://127.0.0.1:8000
-```
-
-Keep this terminal running while using the Chrome extension.
-
-## 🌐 Loading the Chrome Extension
-
-1. Open Google Chrome.
-2. Navigate to:
-
-```text
-chrome://extensions/
-```
-
-3. Enable **Developer mode**.
-4. Click **Load unpacked**.
-5. Select the `extension` folder from the PageSense project.
-
-```text
-PageSense/
-└── extension/
-```
-
-6. Open any webpage.
-7. Click the PageSense extension.
-8. Enter a question about the webpage.
-9. Click **Ask**.
-
-## 🔐 Security
-
-The Groq API key is stored locally in `.env`.
-
-The `.gitignore` file excludes:
-
-```text
-.env
-```
-
-Therefore, the API key should not be committed to the repository.
-
-Never expose your API key in source code, screenshots, README files, or public repositories.
-
-## 🚀 Future Improvements
-
-* Persistent conversation history
-* Support for selected-text question answering
-* Page summarization
-* Source/citation display
-* Improved Chrome extension UI
-* Streaming responses
-* Persistent vector storage
-* Better error handling
-* Authentication and user-specific sessions
-* Deployment of the FastAPI backend to a cloud platform
+---
 
 ## 👨‍💻 Author
 
-**Subham Mondal**
-
-M.Tech – Computer Technology
-Jadavpur University
-
-GitHub: https://github.com/Shubhoo22
+**Subham Mondal**  
+M.Tech – Computer Technology, Jadavpur University  
+GitHub: [github.com/Shubhoo22](https://github.com/Shubhoo22)
 
 ## 📄 License
 
-This project is intended for educational and portfolio purposes.
+This project is open-source and intended for educational and portfolio purposes.
